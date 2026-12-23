@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digit Recognizer · NumPy Neural Network</title><link rel="stylesheet" href="style.css">
+<style>
+#pad{width:100%;max-width:320px;aspect-ratio:1;background:#000;border-radius:12px;touch-action:none;cursor:crosshair;border:1px solid var(--line)}
+#preview{width:72px;height:72px;image-rendering:pixelated;border-radius:8px;border:1px solid var(--line)}
+.big{font-size:96px;font-weight:700;line-height:1}
+.bar{display:grid;grid-template-columns:18px 1fr 48px;gap:8px;align-items:center;margin:5px 0;color:var(--muted)}
+.bar.top{color:var(--text);font-weight:600}.bar .meter{height:10px}
+#cm{display:grid;grid-template-columns:repeat(11,1fr);gap:2px;font-size:12px;text-align:center}
+#cm div{padding:6px 0;border-radius:4px}
+canvas.chart{width:100%;height:170px;display:block;margin-bottom:8px}
+</style></head><body>
+<header><h1>Digit Recognizer</h1><p>A neural network written from scratch in NumPy. Draw a digit and watch it think.</p></header>
+<main>
+<section class="grid2">
+ <div class="card"><h2>Draw a digit</h2><canvas id="pad" width="256" height="256"></canvas>
+  <div class="row"><button id="clear">Clear</button><button id="sample" class="primary">Random test image</button>
+   <span class="muted">Network sees:</span><canvas id="preview" width="8" height="8"></canvas></div></div>
+ <div class="card"><h2>Prediction</h2><div class="big" id="digit">–</div><p id="conf" class="muted">Draw something to begin.</p><div id="bars"></div></div>
+</section>
+<section class="grid2">
+ <div class="card"><h2>Training curves</h2><canvas id="lossc" class="chart"></canvas><canvas id="accc" class="chart"></canvas><p class="muted" id="summary"></p></div>
+ <div class="card"><h2>Confusion matrix (test set)</h2><div id="cm"></div><p class="muted">Rows are the true digit, columns the prediction.</p></div>
+</section></main>
+<script>
+const $=id=>document.getElementById(id);
+const pad=$("pad"),ctx=pad.getContext("2d",{willReadFrequently:true});
+ctx.lineWidth=22;ctx.lineCap=ctx.lineJoin="round";ctx.strokeStyle="#fff";
+let drawing=false,timer;
+const pos=e=>{const r=pad.getBoundingClientRect();return[(e.clientX-r.left)*256/r.width,(e.clientY-r.top)*256/r.height]};
+pad.onpointerdown=e=>{drawing=true;pad.setPointerCapture(e.pointerId);const[x,y]=pos(e);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+.1,y);ctx.stroke();ctx.beginPath();ctx.moveTo(x,y)};
+pad.onpointermove=e=>{if(!drawing)return;const[x,y]=pos(e);ctx.lineTo(x,y);ctx.stroke();ctx.beginPath();ctx.moveTo(x,y);schedule()};
+pad.onpointerup=()=>{drawing=false;schedule()};
+function schedule(){clearTimeout(timer);timer=setTimeout(()=>predict(grid()),80)}
+function grid(){const d=ctx.getImageData(0,0,256,256).data,out=[];
+ for(let by=0;by<8;by++)for(let bx=0;bx<8;bx++){let s=0;
+  for(let y=0;y<32;y++)for(let x=0;x<32;x++)s+=d[((by*32+y)*256+bx*32+x)*4];
+  out.push(Math.min(16,s/1024/255*16*1.6))}
+ return out}
+function preview(px){const c=$("preview").getContext("2d"),im=c.createImageData(8,8);
+ px.forEach((v,i)=>{const g=v/16*255;im.data.set([g,g,g,255],i*4)});c.putImageData(im,0,0)}
+const bars=$("bars");
+for(let i=0;i<10;i++)bars.insertAdjacentHTML("beforeend",`<div class="bar" id="b${i}"><span>${i}</span><div class="meter"><b></b></div><span>0%</span></div>`);
+function show(d,truth){
+ $("digit").textContent=d.digit;
+ const p=d.probabilities;
+ $("conf").textContent=`${(p[d.digit]*100).toFixed(1)}% confident`+(truth===undefined?"":` · true label: ${truth} ${truth===d.digit?"✓":"✗"}`);
+ p.forEach((v,i)=>{const b=$("b"+i);b.classList.toggle("top",i===d.digit);b.querySelector("b").style.width=v*100+"%";b.lastElementChild.textContent=(v*100).toFixed(0)+"%"})}
+function reset(){$("digit").textContent="–";$("conf").textContent="Draw something to begin.";document.querySelectorAll(".bar b").forEach(b=>b.style.width=0)}
+async function predict(px,truth){
+ if(px.every(v=>v===0)){reset();return}
+ preview(px);
+ const r=await fetch("/api/predict",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pixels:px})});
+ if(r.ok)show(await r.json(),truth)}
+$("clear").onclick=()=>{ctx.clearRect(0,0,256,256);$("preview").getContext("2d").clearRect(0,0,8,8);reset()};
+$("sample").onclick=async()=>{ctx.clearRect(0,0,256,256);const s=await (await fetch("/api/sample")).json();predict(s.pixels,s.label)};
+function chart(cv,title,series){
+ const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
+ const c=cv.getContext("2d");c.scale(dpr,dpr);
+ const all=series.flatMap(s=>s.d),lo=Math.min(...all),hi=Math.max(...all),L=8,T=26,B=8;
+ c.font="12px system-ui";c.fillStyle="#8d97b2";c.fillText(`${title}   ${hi.toFixed(2)} → ${lo.toFixed(2)}`,L,14);
+ series.forEach((s,k)=>{c.strokeStyle=s.color;c.lineWidth=2;c.beginPath();
+  s.d.forEach((v,i)=>{const x=L+i/(s.d.length-1)*(w-2*L),y=T+(1-(v-lo)/(hi-lo||1))*(h-T-B);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke();
+  c.fillStyle=s.color;c.fillText(s.name,w-70,14+k*0)});}
+async function loadMetrics(){
+ const m=await (await fetch("/api/metrics")).json(),H=m.history;
+ chart($("lossc"),"Loss",[{d:H.train_loss,color:"#7c5cff",name:"train"},{d:H.val_loss,color:"#22d3ee",name:"val"}]);
+ chart($("accc"),"Accuracy",[{d:H.train_acc,color:"#7c5cff",name:"train"},{d:H.val_acc,color:"#22d3ee",name:"val"}]);
+ $("summary").textContent=`Test accuracy ${(m.test_accuracy*100).toFixed(1)}% on ${m.samples.test} unseen images · ${m.hidden} hidden neurons · ${m.epochs} epochs`;
+ const cm=$("cm");cm.innerHTML="<div></div>"+[...Array(10).keys()].map(i=>`<div class="muted">${i}</div>`).join("");
+ m.confusion.forEach((row,i)=>{const tot=row.reduce((a,b)=>a+b,0)||1;cm.insertAdjacentHTML("beforeend",`<div class="muted">${i}</div>`);
+  row.forEach((v,j)=>{const a=v/tot,col=i===j?"124,92,255":"248,113,113";cm.insertAdjacentHTML("beforeend",`<div style="background:rgba(${col},${v?.15+.85*a:.05})">${v||""}</div>`)})})}
+loadMetrics();
+</script></body></html>
